@@ -18,6 +18,7 @@ use crate::{
     bitv_factory::BitVFactory,
     chunk_tracker::{ChunkTracker, compute_selected_pieces},
     file_ops::FileOps,
+    piece_verifier::{PieceVerificationContext, PieceVerificationError},
     type_aliases::{BF, FileStorage},
 };
 
@@ -87,8 +88,10 @@ impl TorrentStateInitializing {
         &self,
         bitv_factory: &dyn BitVFactory,
         have_pieces: Option<Box<dyn BitV>>,
-    ) -> Option<Box<dyn BitV>> {
-        let hp = have_pieces?;
+    ) -> anyhow::Result<Option<Box<dyn BitV>>> {
+        let Some(hp) = have_pieces else {
+            return Ok(None);
+        };
         let actual = hp.as_bytes().len();
         let expected = self.metadata.lengths().piece_bitfield_bytes();
         if actual != expected {
@@ -97,7 +100,7 @@ impl TorrentStateInitializing {
                 expected,
                 "the bitfield loaded isn't of correct length, ignoring it, will do full check"
             );
-            return None;
+            return Ok(None);
         }
 
         let is_broken = self
@@ -154,8 +157,33 @@ impl TorrentStateInitializing {
                     })
                     .enumerate()
                 {
-                    if fo.check_piece(piece_id).is_err() {
-                        return true;
+                    if !matches!(fo.check_piece(piece_id), Ok(true)) {
+                        return Ok::<bool, anyhow::Error>(true);
+                    }
+
+                    if let Some(verifier) = self.shared.piece_verifier.as_deref() {
+                        let ctx = PieceVerificationContext::new(
+                            &self.shared,
+                            &self.metadata,
+                            &*self.files,
+                            piece_id,
+                        );
+                        match verifier.verify_piece(&ctx) {
+                            Ok(()) => {}
+                            Err(PieceVerificationError::Rejected { reason }) => {
+                                warn!(
+                                    id = ?self.shared.id,
+                                    info_hash = ?self.shared.info_hash,
+                                    piece = %piece_id,
+                                    %reason,
+                                    "fastresume check: custom piece verifier rejected piece"
+                                );
+                                return Ok(true);
+                            }
+                            Err(err @ PieceVerificationError::Fatal(_)) => {
+                                return Err(err.into());
+                            }
+                        }
                     }
 
                     #[allow(clippy::cast_possible_truncation)]
@@ -166,9 +194,9 @@ impl TorrentStateInitializing {
                     self.checked_bytes.store(progress, Ordering::Relaxed);
                 }
 
-                false
+                Ok(false)
             })
-            .await;
+            .await?;
 
         if is_broken {
             warn!(
@@ -180,10 +208,10 @@ impl TorrentStateInitializing {
                 warn!(id=?self.shared.id, info_hash = ?self.shared.info_hash, "error clearing bitfield: {e:#}");
             }
             self.checked_bytes.store(0, Ordering::Relaxed);
-            return None;
+            return Ok(None);
         }
 
-        Some(hp)
+        Ok(Some(hp))
     }
 
     pub async fn check(&self) -> anyhow::Result<TorrentStatePaused> {
@@ -207,7 +235,9 @@ impl TorrentStateInitializing {
                 .context("error loading have_pieces")?
         };
 
-        let have_pieces = self.validate_fastresume(&*bitv_factory, have_pieces).await;
+        let have_pieces = self
+            .validate_fastresume(&*bitv_factory, have_pieces)
+            .await?;
 
         let have_pieces = match have_pieces {
             Some(h) => h,
@@ -218,7 +248,14 @@ impl TorrentStateInitializing {
                     .spawner
                     .block_in_place_with_semaphore(|| {
                         FileOps::new(&self.metadata.info, &self.files, &self.metadata.file_infos)
-                            .initial_check(&self.checked_bytes, &self.pause_requested)
+                            .initial_check(
+                                &self.checked_bytes,
+                                &self.pause_requested,
+                                self.shared
+                                    .piece_verifier
+                                    .as_deref()
+                                    .map(|v| (self.shared.as_ref(), self.metadata.as_ref(), v)),
+                            )
                     })
                     .await?;
                 bitv_factory

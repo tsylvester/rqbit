@@ -324,7 +324,7 @@ pub(super) struct SeederOpts {
     pub(super) upload_bps: Option<u32>,
 }
 
-fn loopback_listener() -> ListenerOptions {
+pub(super) fn loopback_listener() -> ListenerOptions {
     ListenerOptions {
         listen_addr: (Ipv4Addr::LOCALHOST, 0).into(),
         ipv4_only: true,

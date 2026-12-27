@@ -41,6 +41,7 @@ use crate::Session;
 use crate::chunk_tracker::ChunkTracker;
 use crate::file_info::FileInfo;
 use crate::limits::LimitsConfig;
+use crate::piece_verifier::PieceVerifier;
 use crate::session::TorrentId;
 use crate::spawn_utils::BlockingSpawner;
 use crate::storage::BoxStorageFactory;
@@ -189,6 +190,7 @@ pub struct ManagedTorrentShared {
     pub(crate) options: ManagedTorrentOptions,
     pub(crate) connector: Arc<StreamConnector>,
     pub(crate) storage_factory: BoxStorageFactory,
+    pub(crate) piece_verifier: Option<Arc<dyn PieceVerifier>>,
     pub(crate) session: Weak<Session>,
 
     // "dn" from magnet link

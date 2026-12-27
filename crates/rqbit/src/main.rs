@@ -672,6 +672,7 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
 
             wrap(FilesystemStorageFactory::default()).boxed()
         }),
+        default_piece_verifier: None,
         concurrent_init_limit: Some(opts.concurrent_init_limit),
         root_span: None,
         fastresume: false,

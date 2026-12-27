@@ -92,6 +92,7 @@ use crate::{
         PeerConnection, PeerConnectionHandler, PeerConnectionOptions, WriterRequest,
     },
     piece_tracker::{AcquireRequest, AcquireResult, PieceTracker},
+    piece_verifier::{PieceVerificationContext, PieceVerificationError},
     session::CheckedIncomingConnection,
     session_stats::SessionStats,
     stream_connect::ConnectionKind,
@@ -1932,6 +1933,43 @@ impl PeerHandler {
                 .with_context(|| format!("error checking piece={index}"))?
             {
                 true => {
+                    if let Some(verifier) = state.shared.piece_verifier.as_deref() {
+                        let ctx = PieceVerificationContext::new(
+                            &state.shared,
+                            &state.metadata,
+                            &*state.files,
+                            chunk_info.piece_index,
+                        );
+                        match verifier.verify_piece(&ctx) {
+                            Ok(()) => {}
+                            Err(PieceVerificationError::Rejected { reason }) => {
+                                warn!(
+                                    id = state.shared.id,
+                                    info_hash = ?state.shared.info_hash,
+                                    ?addr,
+                                    piece = index,
+                                    %reason,
+                                    "custom piece verifier rejected piece. disconnecting peer."
+                                );
+                                state
+                                    .lock_write("mark_piece_broken")
+                                    .get_pieces_mut()?
+                                    .mark_piece_hash_failed(chunk_info.piece_index);
+                                state.new_pieces_notify.notify_waiters();
+                                anyhow::bail!("piece {index} rejected by verifier: {reason}");
+                            }
+                            Err(err @ PieceVerificationError::Fatal(_)) => {
+                                error!(
+                                    id = state.shared.id,
+                                    info_hash = ?state.shared.info_hash,
+                                    piece = index,
+                                    "FATAL: piece verifier error: {err:#}"
+                                );
+                                return state.on_fatal_error(err.into());
+                            }
+                        }
+                    }
+
                     {
                         let mut g = state.lock_write("mark_piece_downloaded");
                         g.get_pieces_mut()?

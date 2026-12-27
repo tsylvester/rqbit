@@ -15,7 +15,9 @@ use tracing::{debug, trace, warn};
 
 use crate::{
     file_info::FileInfo,
+    piece_verifier::{PieceVerificationContext, PieceVerificationError, PieceVerifier},
     storage::TorrentStorage,
+    torrent_state::{ManagedTorrentShared, TorrentMetadata},
     type_aliases::{BF, FileInfos, PeerHandle},
 };
 
@@ -74,6 +76,7 @@ impl<'a> FileOps<'a> {
         &self,
         progress: &AtomicU64,
         pause_requested: &AtomicBool,
+        verifier: Option<(&ManagedTorrentShared, &TorrentMetadata, &dyn PieceVerifier)>,
     ) -> anyhow::Result<BF> {
         let mut have_pieces =
             BF::from_boxed_slice(vec![0u8; self.torrent.lengths().piece_bitfield_bytes()].into());
@@ -176,7 +179,32 @@ impl<'a> FileOps<'a> {
                 .compare_hash(piece_info.piece_index.get(), computed_hash.finish())
                 .context("bug: either torrent info broken or we have a bug - piece index invalid")?
             {
-                have_pieces.set(piece_info.piece_index.get() as usize, true);
+                let mut accepted = true;
+                if let Some((shared, metadata, verifier)) = verifier {
+                    let ctx = PieceVerificationContext::new(
+                        shared,
+                        metadata,
+                        self.files,
+                        piece_info.piece_index,
+                    );
+                    match verifier.verify_piece(&ctx) {
+                        Ok(()) => {}
+                        Err(PieceVerificationError::Rejected { reason }) => {
+                            debug!(
+                                piece = %piece_info.piece_index,
+                                %reason,
+                                "initial check: custom piece verifier rejected piece, marking as needed"
+                            );
+                            accepted = false;
+                        }
+                        Err(err @ PieceVerificationError::Fatal(_)) => {
+                            return Err(err.into());
+                        }
+                    }
+                }
+                if accepted {
+                    have_pieces.set(piece_info.piece_index.get() as usize, true);
+                }
             }
         }
 

@@ -24,6 +24,7 @@ use crate::{
     listen::{Accept, ListenerOptions},
     merge_streams::merge_streams,
     peer_connection::PeerConnectionOptions,
+    piece_verifier::PieceVerifier,
     read_buf::ReadBuf,
     session_persistence::{SessionPersistenceStore, json::JsonSessionPersistenceStore},
     session_stats::SessionStats,
@@ -129,6 +130,7 @@ pub struct Session {
     output_folder: PathBuf,
     peer_opts: PeerConnectionOptions,
     default_storage_factory: Option<BoxStorageFactory>,
+    default_piece_verifier: Option<Arc<dyn PieceVerifier>>,
     persistence: Option<Arc<dyn SessionPersistenceStore>>,
     trackers: HashSet<url::Url>,
 
@@ -296,6 +298,11 @@ pub struct AddTorrentOptions {
     #[serde(skip)]
     pub storage_factory: Option<BoxStorageFactory>,
 
+    /// Optional per-torrent synchronous piece verifier, overriding
+    /// [`SessionOptions::default_piece_verifier`].
+    #[serde(skip)]
+    pub piece_verifier: Option<Arc<dyn PieceVerifier>>,
+
     // Custom trackers
     pub trackers: Option<Vec<String>>,
 }
@@ -451,6 +458,10 @@ pub struct SessionOptions {
 
     pub default_storage_factory: Option<BoxStorageFactory>,
 
+    /// Optional default synchronous piece verifier run after SHA-1 succeeds
+    /// and before a piece is committed or announced.
+    pub default_piece_verifier: Option<Arc<dyn PieceVerifier>>,
+
     pub cancellation_token: Option<CancellationToken>,
 
     /// how many concurrent torrent initializations can happen
@@ -500,6 +511,7 @@ impl Default for SessionOptions {
             listen: None,
             connect: None,
             default_storage_factory: None,
+            default_piece_verifier: None,
             cancellation_token: None,
             concurrent_init_limit: None,
             runtime_worker_threads: None,
@@ -799,6 +811,7 @@ impl Session {
                 announce_port: listen_result.as_ref().and_then(|l| l.announce_port),
                 listen_addr: listen_result.as_ref().map(|l| l.addr),
                 default_storage_factory: opts.default_storage_factory,
+                default_piece_verifier: opts.default_piece_verifier,
                 reqwest_client,
                 connector: stream_connector,
                 root_span: opts.root_span,
@@ -1325,6 +1338,11 @@ impl Session {
             .or_else(|| self.default_storage_factory.as_ref().map(|f| f.clone_box()))
             .unwrap_or_else(|| FilesystemStorageFactory::default().boxed());
 
+        let piece_verifier = opts
+            .piece_verifier
+            .take()
+            .or_else(|| self.default_piece_verifier.clone());
+
         let id = if let Some(id) = opts.preferred_id {
             id
         } else if let Some(p) = self.persistence.as_ref() {
@@ -1365,6 +1383,7 @@ impl Session {
                 spawner: self.spawner.clone(),
                 peer_id: self.peer_id,
                 storage_factory,
+                piece_verifier,
                 options: ManagedTorrentOptions {
                     force_tracker_interval: opts.force_tracker_interval,
                     peer_connect_timeout: peer_opts.connect_timeout,
