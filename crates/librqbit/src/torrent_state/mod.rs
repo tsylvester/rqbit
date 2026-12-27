@@ -286,6 +286,30 @@ impl ManagedTorrent {
         }
     }
 
+    /// Queue a single peer address on a live torrent if not already seen.
+    ///
+    /// Returns `Ok(true)` if newly queued, `Ok(false)` if already seen, or
+    /// `Err(Error::TorrentIsNotLive)` if the torrent is not currently live.
+    pub fn add_peer_if_not_seen(&self, addr: SocketAddr) -> crate::Result<bool> {
+        self.live()
+            .ok_or(crate::Error::TorrentIsNotLive)?
+            .add_peer_if_not_seen(addr)
+    }
+
+    /// Queue peer addresses on a live torrent, returning the number of newly queued peers.
+    ///
+    /// Returns `Err(Error::TorrentIsNotLive)` if the torrent is not currently live.
+    pub fn add_peers(&self, addrs: impl IntoIterator<Item = SocketAddr>) -> crate::Result<usize> {
+        let live = self.live().ok_or(crate::Error::TorrentIsNotLive)?;
+        let mut added = 0;
+        for addr in addrs {
+            if live.add_peer_if_not_seen(addr)? {
+                added += 1;
+            }
+        }
+        Ok(added)
+    }
+
     // Get live torrent but wait a bit until it's initialized if it is
     pub(crate) async fn live_wait_initializing(
         &self,
